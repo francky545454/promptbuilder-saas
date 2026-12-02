@@ -18,27 +18,21 @@ export async function POST(req: Request) {
     const session = event.data.object as Stripe.Checkout.Session
     const userId = session.metadata?.user_id
 
-    if (userId) {
-      const supabase = createServiceClient()
-
-      // Add credits
-      const { data: profile } = await supabase
-        .from('profiles').select('credits').eq('id', userId).single()
-
-      if (profile) {
-        await supabase.from('profiles')
-          .update({ credits: profile.credits + PACK.credits, total_purchased: profile.credits + PACK.credits })
-          .eq('id', userId)
-      }
-
-      // Log transaction
-      await supabase.from('transactions').insert({
-        user_id: userId,
-        stripe_payment_id: session.payment_intent as string,
-        amount_eur: PACK.priceEur,
-        credits_purchased: PACK.credits,
-        status: 'completed'
+    // On ne crédite que les paiements réellement encaissés.
+    if (userId && session.payment_status === 'paid') {
+      // Ajout atomique + enregistrement de la transaction (fonction SQL add_credits).
+      // Un même paiement renvoyé par Stripe n'est crédité qu'une seule fois.
+      const { error } = await createServiceClient().rpc('add_credits', {
+        p_user_id: userId,
+        p_credits: PACK.credits,
+        p_payment_id: (session.payment_intent as string) || session.id,
+        p_amount_eur: PACK.priceEur,
       })
+      if (error) {
+        console.error('Webhook Stripe — ajout des crédits impossible :', error.message)
+        // 500 → Stripe renverra le webhook plus tard (sans risque de double crédit).
+        return NextResponse.json({ error: 'Erreur enregistrement' }, { status: 500 })
+      }
     }
   }
 
